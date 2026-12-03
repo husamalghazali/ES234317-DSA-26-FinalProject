@@ -4,6 +4,7 @@ src/maze/GameState.java
 src/maze/Maze.java
 src/maze/MazeApp.java
 src/maze/PathFinder.java
-test/maze/Checks.java
 src/maze/Sound.java
 src/maze/WorldShifter.java
+test/maze/Checks.java
+

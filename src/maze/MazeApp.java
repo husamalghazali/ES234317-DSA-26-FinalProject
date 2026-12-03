@@ -1,11 +1,11 @@
 /**
-- ES234317-Algorithm and Data Structures
-- Semester Ganjil, 2026/2027
-- Group Capstone Project
-- Group #5
-- 1 - 5026251019 - Alberto Marcelo Payong Dahe Belolu (Bartsdentt)
-- 2 - 5026251121 - Husam Al Ghazali Putra Slamwa (husamalghazali)
-- 3 - 5026251066 - Chandika Daffa Aqil Radhitya (chandikadaffa)
+ * ES234317-Algorithm and Data Structures
+ * Semester Ganjil, 2026/2027
+ * Group Capstone Project
+ * Group #5
+ * 1 - 5026251019 - Alberto Marcelo Payong Dahe Belolu (Bartsdentt)
+ * 2 - 5026251121 - Husam Al Ghazali Putra Slamwa (husamalghazali)
+ * 3 - 5026251066 - Chandika Daffa Aqil Radhitya (chandikadaffa)
  */
 
 package maze;
@@ -156,7 +156,7 @@ public final class MazeApp extends JPanel {
             return;
         }
         exploding = true;
-        
+
         Sound.play("bump.wav");
         explosionCell = target;
         hint = null;
@@ -218,17 +218,24 @@ public final class MazeApp extends JPanel {
                 if (moved) {
                     hint = null;
                     Sound.play(game.won() ? "win.wav" : "step.wav");
-                    draw(game.won() ? "🎉 Victory! Ship found the treasure!" : "Smooth sailing...");
+                    String msg = game.won() ? "🎉 Victory! Ship found the treasure!" : "Smooth sailing...";
+                    // [DYNAMIC] baca exitMoved() SEBELUM consumeShift(), karena consume menghapusnya
+                    boolean exitDrifted = game.exitMoved();
+                    if (game.consumeShift()) {
+                        msg = "🌀 The sea shifts! Obstacles moved"
+                                + (exitDrifted ? " and the treasure drifted!" : "!");
+                    }
+                    draw(msg);
                 } else {
                     Cell hitBomb = findHitBomb(game.player(), dr, dc);
-                if (hitBomb != null) {
-                    triggerBombExplosion(hitBomb);
-                } else {
-                    Sound.play("bump.wav");
-                    draw("🌊 Edge of the ocean! Cannot sail further.");
+                    if (hitBomb != null) {
+                        triggerBombExplosion(hitBomb);
+                    } else {
+                        Sound.play("bump.wav");
+                        draw("🌊 Edge of the ocean! Cannot sail further.");
+                    }
                 }
             }
-        }
         };
         JButton btn = createStyledButton(label, new Color(51, 65, 85), Color.WHITE);
         btn.setAction(action);
@@ -281,7 +288,9 @@ public final class MazeApp extends JPanel {
                 tiles[r][c].setTileType(type);
             }
         }
-        movesLabel.setText("⚓ Moves: " + game.moves());
+        // [DYNAMIC] tampilkan countdown pergeseran bila mode dinamis aktif
+        movesLabel.setText("⚓ Moves: " + game.moves()
+                + (game.dynamic() ? "  |  🌀 Shift in: " + game.movesUntilShift() : ""));
         statusLabel.setText(feedback);
     }
 
@@ -528,7 +537,8 @@ public final class MazeApp extends JPanel {
         SwingUtilities.invokeLater(() -> {
             JFrame frame = new JFrame("Maze Escape | ES234317");
             frame.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
-            frame.add(new MazeApp(new GameState(DEMO, new BfsFinder())));
+            // [DYNAMIC] wall bergeser tiap 4 langkah, exit pindah tiap 3 pergeseran
+            frame.add(new MazeApp(new GameState(DEMO, new BfsFinder()).enableDynamic(4, 3)));
             frame.pack();
             frame.setLocationRelativeTo(null);
             frame.setVisible(true);
