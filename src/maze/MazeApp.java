@@ -12,118 +12,184 @@ package maze;
 
 import java.awt.*;
 import java.awt.event.ActionEvent;
-import java.awt.geom.Path2D;
 import java.util.List;
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
 
+/** Layar permainan. Dibuat oleh MazeGame untuk satu level. */
 public final class MazeApp extends JPanel {
-    static final Maze DEMO = new Maze("S..#...", ".#.#.#.", "...#.#.", ".#...#E", ".......");
     private final GameState game;
+    private final Level level;
+    private final Runnable onMenu;
     private final TilePanel[][] tiles;
+    private final JPanel board;
     private final JLabel movesLabel = new JLabel();
+    private final JLabel shiftLabel = new JLabel();
     private final JLabel statusLabel = new JLabel();
+    private final JPanel shiftChip;
+    private final Timer animTimer;
     private Cell hint;
     private Cell explosionCell;
     private boolean exploding = false;
     private Timer explosionTimer;
+    private double phase = 0;   // fase animasi: ombak, kapal naik-turun, kilau, ripple hint
 
-    // Palet warna tema samudra modern
-    private static final Color BG_DARK = new Color(15, 23, 42);
-    private static final Color PANEL_CARD = new Color(30, 41, 59);
-    private static final Color SEA_LIGHT = new Color(224, 242, 254);
-    private static final Color SEA_WAVE = new Color(186, 230, 253);
-    private static final Color BOMB_BG = new Color(51, 65, 85);
-    private static final Color HINT_BG = new Color(254, 240, 138);
-    private static final Color EXIT_BG = new Color(254, 249, 195);
-    private static final Color START_BG = new Color(219, 234, 254);
-    private static final Color EXPLOSION_BG = new Color(254, 215, 170);
-
-    public MazeApp(GameState game) {
-        super(new BorderLayout(12, 12));
+    public MazeApp(GameState game, Level level, Runnable onMenu) {
+        super(new BorderLayout(16, 16));
         this.game = game;
-        setBackground(BG_DARK);
-        setBorder(new EmptyBorder(16, 16, 16, 16));
+        this.level = level;
+        this.onMenu = onMenu;
+        setOpaque(true);
+        setBorder(new EmptyBorder(20, 20, 20, 20));
 
         Maze maze = game.maze();
         tiles = new TilePanel[maze.height()][maze.width()];
 
-        // Panel grid labirin
-        JPanel grid = new JPanel(new GridLayout(maze.height(), maze.width(), 4, 4));
-        grid.setBackground(BG_DARK);
-        grid.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(new Color(51, 65, 85), 2, true),
-                new EmptyBorder(8, 8, 8, 8)
-        ));
+        // ----- Header: judul + stat chips + tombol Menu -----
+        JPanel header = new JPanel(new BorderLayout());
+        header.setOpaque(false);
+        JLabel title = new JLabel("MAZE ESCAPE");
+        title.setFont(new Font("SansSerif", Font.BOLD, 22));
+        title.setForeground(Color.WHITE);
+        JLabel sub = new JLabel("<html><font color='" + Ui.hex(level.accent) + "'><b>"
+                + level.label.toUpperCase() + "</b></font><font color='#94a3b8'> \u00b7 Reach the treasure."
+                + " Avoid the bombs.</font></html>");
+        sub.setFont(new Font("SansSerif", Font.PLAIN, 12));
+        JPanel titleBox = new JPanel(new GridLayout(2, 1));
+        titleBox.setOpaque(false);
+        titleBox.add(title);
+        titleBox.add(sub);
 
-        for (int r = 0; r < maze.height(); r++) {
-            for (int c = 0; c < maze.width(); c++) {
-                TilePanel tile = new TilePanel();
-                tile.setPreferredSize(new Dimension(56, 56));
-                tiles[r][c] = tile;
-                grid.add(tile);
+        JPanel right = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
+        right.setOpaque(false);
+        right.add(chip(movesLabel));
+        shiftChip = chip(shiftLabel);
+        right.add(shiftChip);
+        Ui.RoundButton menuBtn = new Ui.RoundButton("\u2190 Menu", Ui.BTN_GLASS, Color.WHITE);
+        menuBtn.addActionListener(e -> onMenu.run());
+        right.add(menuBtn);
+        bindKey("ESCAPE", "MENU_KEY", onMenu);
+
+        header.add(titleBox, BorderLayout.WEST);
+        header.add(right, BorderLayout.EAST);
+
+        // ----- Papan (ukuran petak menyesuaikan layar) -----
+        int rows = maze.height();
+        int cols = maze.width();
+        Dimension screen = GraphicsEnvironment.isHeadless()
+                ? new Dimension(1920, 1080) : Toolkit.getDefaultToolkit().getScreenSize();
+        int fitH = (int) ((screen.height * 0.88 - 300 - 28 - (rows - 1) * 6) / rows);
+        int fitW = (int) ((screen.width * 0.92 - 80 - 28 - (cols - 1) * 6) / cols);
+        int tile = Math.max(32, Math.min(level.tile, Math.min(fitH, fitW)));
+
+        board = new Ui.Card(new GridLayout(rows, cols, 6, 6), Ui.GLASS, Ui.GLASS_LINE, 26);
+        board.setBorder(new EmptyBorder(14, 14, 14, 14));
+        for (int r = 0; r < rows; r++) {
+            for (int c = 0; c < cols; c++) {
+                TilePanel t = new TilePanel(r, c);
+                t.setPreferredSize(new Dimension(tile, tile));
+                tiles[r][c] = t;
+                board.add(t);
             }
         }
 
-        // Panel atas (Kontrol)
-        JPanel bar = new JPanel(new FlowLayout(FlowLayout.CENTER, 6, 6));
-        bar.setBackground(PANEL_CARD);
-        bar.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(new Color(51, 65, 85), 1, true),
-                new EmptyBorder(4, 8, 4, 8)
-        ));
+        // ----- Kontrol: D-pad + legend + aksi -----
+        Ui.Card bar = new Ui.Card(new BorderLayout(16, 0), Ui.GLASS, Ui.GLASS_LINE, 24);
+        bar.setBorder(new EmptyBorder(12, 16, 12, 16));
 
-        direction(bar, "▲ Up", "UP", "W", -1, 0);
-        direction(bar, "▼ Down", "DOWN", "S", 1, 0);
-        direction(bar, "◀ Left", "LEFT", "A", 0, -1);
-        direction(bar, "▶ Right", "RIGHT", "D", 0, 1);
+        JPanel dpad = new JPanel(new GridLayout(2, 3, 6, 6));
+        dpad.setOpaque(false);
+        dpad.add(spacer());
+        dpad.add(direction("\u25B2", "UP", "W", -1, 0));
+        dpad.add(spacer());
+        dpad.add(direction("\u25C0", "LEFT", "A", 0, -1));
+        dpad.add(direction("\u25BC", "DOWN", "S", 1, 0));
+        dpad.add(direction("\u25B6", "RIGHT", "D", 0, 1));
 
-        bar.add(Box.createHorizontalStrut(8));
+        JLabel legend = new JLabel("<html><center><font color='#94a3b8' size='2'>"
+                + "WASD / Arrows<br>H hint &nbsp;&middot;&nbsp; R restart<br>Esc menu</font></center></html>");
+        legend.setHorizontalAlignment(SwingConstants.CENTER);
 
-        JButton ask = createStyledButton("💡 Hint", new Color(234, 179, 8), Color.BLACK);
+        Ui.RoundButton ask = new Ui.RoundButton("Hint", new Color(245, 158, 11), new Color(30, 20, 0));
         ask.addActionListener(e -> showHint());
-        bar.add(ask);
         bindKey("H", "HINT_KEY", this::showHint);
 
-        JButton reset = createStyledButton("↻ Restart", new Color(239, 68, 68), Color.WHITE);
+        Ui.RoundButton reset = new Ui.RoundButton("Restart", new Color(244, 63, 94), Color.WHITE);
         reset.addActionListener(e -> restartGame());
-        bar.add(reset);
         bindKey("R", "RESTART_KEY", this::restartGame);
 
-        // Panel bawah (HUD Status & Moves)
-        JPanel statusBar = new JPanel(new BorderLayout(10, 0));
-        statusBar.setBackground(PANEL_CARD);
-        statusBar.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(new Color(51, 65, 85), 1, true),
-                new EmptyBorder(8, 14, 8, 14)
-        ));
+        JPanel actions = new JPanel(new GridLayout(2, 1, 0, 8));
+        actions.setOpaque(false);
+        actions.add(ask);
+        actions.add(reset);
 
-        movesLabel.setFont(new Font("SansSerif", Font.BOLD, 13));
-        movesLabel.setForeground(new Color(56, 189, 248));
+        bar.add(dpad, BorderLayout.WEST);
+        bar.add(legend, BorderLayout.CENTER);
+        bar.add(actions, BorderLayout.EAST);
 
-        statusLabel.setFont(new Font("SansSerif", Font.PLAIN, 13));
-        statusLabel.setForeground(new Color(226, 232, 240));
-        statusLabel.setHorizontalAlignment(SwingConstants.RIGHT);
-
-        statusBar.add(movesLabel, BorderLayout.WEST);
+        // ----- Status -----
+        statusLabel.setFont(new Font("SansSerif", Font.BOLD, 13));
+        statusLabel.setForeground(Color.WHITE);
+        Ui.Card statusBar = new Ui.Card(new BorderLayout(), Ui.GLASS, Ui.GLASS_LINE, 20);
+        statusBar.setBorder(new EmptyBorder(11, 18, 11, 18));
         statusBar.add(statusLabel, BorderLayout.CENTER);
 
-        add(bar, BorderLayout.NORTH);
-        add(grid, BorderLayout.CENTER);
-        add(statusBar, BorderLayout.SOUTH);
+        JPanel south = new JPanel(new BorderLayout(0, 12));
+        south.setOpaque(false);
+        south.add(bar, BorderLayout.CENTER);
+        south.add(statusBar, BorderLayout.SOUTH);
 
-        draw("Sail the ship to the treasure! (Arrows / WASD)");
+        add(header, BorderLayout.NORTH);
+        add(board, BorderLayout.CENTER);
+        add(south, BorderLayout.SOUTH);
+
+        // Animasi ~25 fps (start/stop otomatis lewat addNotify/removeNotify)
+        animTimer = new Timer(40, e -> {
+            phase += 0.12;
+            board.repaint();
+        });
+
+        draw("Sail to the treasure. Arrows / WASD to move, H for a hint.");
     }
 
-    private JButton createStyledButton(String text, Color bg, Color fg) {
-        JButton btn = new JButton(text);
-        btn.setFont(new Font("SansSerif", Font.BOLD, 12));
-        btn.setBackground(bg);
-        btn.setForeground(fg);
-        btn.setFocusPainted(false);
-        btn.setBorder(new EmptyBorder(7, 12, 7, 12));
-        btn.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-        return btn;
+    @Override
+    public void addNotify() {
+        super.addNotify();
+        animTimer.start();
+    }
+
+    @Override
+    public void removeNotify() {
+        animTimer.stop();
+        stopExplosion();
+        super.removeNotify();
+    }
+
+    @Override
+    protected void paintComponent(Graphics g) {
+        Graphics2D g2 = (Graphics2D) g.create();
+        Ui.paintBackground(g2, getWidth(), getHeight());
+        g2.dispose();
+    }
+
+    // ===== Helper UI =====
+
+    private static JPanel spacer() {
+        JPanel p = new JPanel();
+        p.setOpaque(false);
+        return p;
+    }
+
+    private static JPanel chip(JLabel label) {
+        Ui.Card c = new Ui.Card(new BorderLayout(), Ui.GLASS, Ui.GLASS_LINE, 18);
+        c.setBorder(new EmptyBorder(6, 14, 6, 14));
+        c.add(label, BorderLayout.CENTER);
+        return c;
+    }
+
+    private static String stat(String label, String value) {
+        return "<html><font color='#94a3b8' size='1'>" + label + "</font><br>"
+                + "<font color='#ffffff' size='4'><b>" + value + "</b></font></html>";
     }
 
     private void bindKey(String keyStroke, String actionName, Runnable task) {
@@ -135,6 +201,8 @@ public final class MazeApp extends JPanel {
             }
         });
     }
+
+    // ===== Logika UI =====
 
     private void stopExplosion() {
         if (explosionTimer != null && explosionTimer.isRunning()) {
@@ -160,7 +228,7 @@ public final class MazeApp extends JPanel {
         Sound.play("bump.wav");
         explosionCell = target;
         hint = null;
-        draw("💥 BOOM! Hit a bomb! Restarting to start...");
+        draw("BOOM! You hit a bomb. Restarting from the start...");
 
         if (explosionTimer != null && explosionTimer.isRunning()) {
             explosionTimer.stop();
@@ -170,40 +238,22 @@ public final class MazeApp extends JPanel {
             exploding = false;
             explosionCell = null;
             game.reset();
-            draw("💥 Exploded! Back at the start.");
+            draw("Exploded! Back at the start.");
         });
         explosionTimer.setRepeats(false);
         explosionTimer.start();
     }
 
+    /** Sel tujuan langkah; kalau di dalam papan tapi wall = bom yang ditabrak. */
     private Cell findHitBomb(Cell from, int dr, int dc) {
         Maze maze = game.maze();
-        for (int r = 0; r < maze.height(); r++) {
-            for (int c = 0; c < maze.width(); c++) {
-                Cell candidate = new Cell(r, c);
-                if (!maze.open(candidate) && isAdjacentStep(from, candidate, dr, dc)) {
-                    return candidate;
-                }
-            }
-        }
-        return null;
+        Cell target = from.offset(dr, dc);
+        boolean inside = target.row() >= 0 && target.row() < maze.height()
+                && target.col() >= 0 && target.col() < maze.width();
+        return inside && !maze.open(target) ? target : null;
     }
 
-    private boolean isAdjacentStep(Cell from, Cell candidate, int dr, int dc) {
-        for (int r = 0; r < game.maze().height(); r++) {
-            for (int c = 0; c < game.maze().width(); c++) {
-                Cell origin = new Cell(r, c);
-                if (origin.equals(from)) {
-                    int targetR = r + dr;
-                    int targetC = c + dc;
-                    return candidate.equals(new Cell(targetR, targetC));
-                }
-            }
-        }
-        return false;
-    }
-
-    private void direction(JPanel bar, String label, String key, String altKey, int dr, int dc) {
+    private JButton direction(String label, String key, String altKey, int dr, int dc) {
         Action action = new AbstractAction(label) {
             @Override
             public void actionPerformed(ActionEvent event) {
@@ -218,11 +268,11 @@ public final class MazeApp extends JPanel {
                 if (moved) {
                     hint = null;
                     Sound.play(game.won() ? "win.wav" : "step.wav");
-                    String msg = game.won() ? "🎉 Victory! Ship found the treasure!" : "Smooth sailing...";
+                    String msg = game.won() ? "Victory! Your ship found the treasure!" : "Smooth sailing...";
                     // [DYNAMIC] baca exitMoved() SEBELUM consumeShift(), karena consume menghapusnya
                     boolean exitDrifted = game.exitMoved();
                     if (game.consumeShift()) {
-                        msg = "🌀 The sea shifts! Obstacles moved"
+                        msg = "The sea shifts! Obstacles moved"
                                 + (exitDrifted ? " and the treasure drifted!" : "!");
                     }
                     draw(msg);
@@ -232,19 +282,22 @@ public final class MazeApp extends JPanel {
                         triggerBombExplosion(hitBomb);
                     } else {
                         Sound.play("bump.wav");
-                        draw("🌊 Edge of the ocean! Cannot sail further.");
+                        draw("Edge of the ocean. Cannot sail further.");
                     }
                 }
             }
         };
-        JButton btn = createStyledButton(label, new Color(51, 65, 85), Color.WHITE);
+        Ui.RoundButton btn = new Ui.RoundButton(label, Ui.BTN_GLASS, Color.WHITE);
         btn.setAction(action);
         btn.setText(label);
-        bar.add(btn);
+        btn.setFont(new Font("SansSerif", Font.BOLD, 15));
+        btn.setBorder(new EmptyBorder(9, 6, 9, 6));
+        btn.setPreferredSize(new Dimension(48, 42));
 
         getInputMap(WHEN_IN_FOCUSED_WINDOW).put(KeyStroke.getKeyStroke(key), key);
         getInputMap(WHEN_IN_FOCUSED_WINDOW).put(KeyStroke.getKeyStroke(altKey), key);
         getActionMap().put(key, action);
+        return btn;
     }
 
     private void showHint() {
@@ -258,9 +311,9 @@ public final class MazeApp extends JPanel {
         try {
             List<Cell> route = game.route();
             hint = route.size() > 1 ? route.get(1) : null;
-            draw(hint == null ? "No safe route to the treasure." : "Radar locked! Follow the glowing marker.");
+            draw(hint == null ? "No safe route to the treasure." : "Radar locked. Follow the glowing marker.");
         } catch (UnsupportedOperationException unfinished) {
-            draw(unfinished.getMessage());
+            draw(String.valueOf(unfinished.getMessage()));
         }
     }
 
@@ -269,44 +322,48 @@ public final class MazeApp extends JPanel {
         for (int r = 0; r < tiles.length; r++) {
             for (int c = 0; c < tiles[r].length; c++) {
                 Cell p = new Cell(r, c);
-                TileType type;
+                Icons.TileType type;
                 if (exploding && p.equals(explosionCell)) {
-                    type = TileType.EXPLOSION;
+                    type = Icons.TileType.EXPLOSION;
                 } else if (p.equals(game.player())) {
-                    type = TileType.SHIP;
+                    type = Icons.TileType.SHIP;
                 } else if (p.equals(hint)) {
-                    type = TileType.HINT;
+                    type = Icons.TileType.HINT;
                 } else if (p.equals(maze.exit())) {
-                    type = TileType.TREASURE;
+                    type = Icons.TileType.TREASURE;
                 } else if (p.equals(maze.start())) {
-                    type = TileType.START;
+                    type = Icons.TileType.START;
                 } else if (maze.open(p)) {
-                    type = TileType.SEA;
+                    type = Icons.TileType.SEA;
                 } else {
-                    type = TileType.BOMB;
+                    type = Icons.TileType.BOMB;
                 }
                 tiles[r][c].setTileType(type);
             }
         }
         // [DYNAMIC] tampilkan countdown pergeseran bila mode dinamis aktif
-        movesLabel.setText("⚓ Moves: " + game.moves()
-                + (game.dynamic() ? "  |  🌀 Shift in: " + game.movesUntilShift() : ""));
-        statusLabel.setText(feedback);
+        movesLabel.setText(stat("MOVES", String.valueOf(game.moves())));
+        shiftLabel.setText(stat("SHIFT IN", String.valueOf(game.movesUntilShift())));
+        shiftChip.setVisible(game.dynamic());
+
+        Color dot = game.won() ? Ui.TEXT_WIN
+                : (exploding || feedback.startsWith("Exploded")) ? Ui.TEXT_BOOM
+                : feedback.startsWith("The sea shifts") ? Ui.TEXT_SHIFT : Ui.ACCENT;
+        statusLabel.setText("<html><font color='" + Ui.hex(dot) + "'>&#9679;</font>&nbsp;&nbsp;"
+                + "<font color='#e2e8f0'>" + feedback + "</font></html>");
     }
 
-    private enum TileType {
-        SEA, BOMB, SHIP, TREASURE, START, HINT, EXPLOSION
-    }
+    /** Petak: delegasi gambar ke Icons.paintTile. */
+    private final class TilePanel extends JPanel {
+        private Icons.TileType type = Icons.TileType.SEA;
+        private final double waveOffset;
 
-    /** Custom panel untuk menggambar vektor Kapal, Bom kecil, Peti Harta Karun, dan Ledakan */
-    private static final class TilePanel extends JPanel {
-        private TileType type = TileType.SEA;
-
-        TilePanel() {
+        TilePanel(int row, int col) {
             setOpaque(false);
+            waveOffset = row * 0.7 + col * 0.5;
         }
 
-        void setTileType(TileType type) {
+        void setTileType(Icons.TileType type) {
             this.type = type;
             repaint();
         }
@@ -315,233 +372,13 @@ public final class MazeApp extends JPanel {
         protected void paintComponent(Graphics g) {
             super.paintComponent(g);
             Graphics2D g2 = (Graphics2D) g.create();
-            g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-
-            int w = getWidth();
-            int h = getHeight();
-
-            // 1. Background petak dengan sudut membulat
-            Color bg = switch (type) {
-                case BOMB -> BOMB_BG;
-                case HINT -> HINT_BG;
-                case TREASURE -> EXIT_BG;
-                case START -> START_BG;
-                case EXPLOSION -> EXPLOSION_BG;
-                default -> SEA_LIGHT;
-            };
-            g2.setColor(bg);
-            g2.fillRoundRect(0, 0, w, h, 12, 12);
-
-            // Efek gelombang air tipis untuk petak laut
-            if (type == TileType.SEA || type == TileType.SHIP || type == TileType.HINT || type == TileType.START) {
-                g2.setColor(SEA_WAVE);
-                g2.setStroke(new BasicStroke(1.5f));
-                g2.drawArc(w / 5, h / 2, w / 3, h / 5, 0, 180);
-                g2.drawArc(w / 2, h * 2 / 3, w / 3, h / 5, 0, 180);
-            }
-
-            // 2. Gambar ikon sesuai tipe petak
-            switch (type) {
-                case SHIP -> drawShip(g2, w, h);
-                case BOMB -> drawBomb(g2, w, h);
-                case TREASURE -> drawTreasureChest(g2, w, h);
-                case START -> drawPortMarker(g2, w, h);
-                case HINT -> drawHintBeacon(g2, w, h);
-                case EXPLOSION -> drawExplosion(g2, w, h);
-                case SEA -> { /* Sudah tergambar air */ }
-            }
-
+            Icons.paintTile(g2, type, getWidth(), getHeight(), phase, waveOffset);
             g2.dispose();
-        }
-
-        private void drawShip(Graphics2D g2, int w, int h) {
-            int cx = w / 2;
-            int cy = h / 2 + 1;
-            double s = Math.min(w, h) / 48.0; // Faktor skala agar proporsional dengan ukuran petak
-
-            // Tiang layar
-            g2.setColor(new Color(120, 53, 15));
-            g2.fillRect(cx - (int) Math.round(2 * s), cy - (int) Math.round(23 * s),
-                    Math.max(3, (int) Math.round(4 * s)), (int) Math.round(30 * s));
-
-            // Layar utama (putih)
-            Path2D sail = new Path2D.Double();
-            sail.moveTo(cx + 2 * s, cy - 22 * s);
-            sail.lineTo(cx + 21 * s, cy + 2 * s);
-            sail.lineTo(cx + 2 * s, cy + 2 * s);
-            sail.closePath();
-            g2.setColor(Color.WHITE);
-            g2.fill(sail);
-            g2.setColor(new Color(148, 163, 184));
-            g2.setStroke(new BasicStroke(1.5f));
-            g2.draw(sail);
-
-            // Layar kecil depan (merah)
-            Path2D jib = new Path2D.Double();
-            jib.moveTo(cx - 2 * s, cy - 17 * s);
-            jib.lineTo(cx - 17 * s, cy + 2 * s);
-            jib.lineTo(cx - 2 * s, cy + 2 * s);
-            jib.closePath();
-            g2.setColor(new Color(239, 68, 68));
-            g2.fill(jib);
-
-            // Lambung kapal (cokelat kayu)
-            Path2D hull = new Path2D.Double();
-            hull.moveTo(cx - 22 * s, cy + 4 * s);
-            hull.lineTo(cx + 22 * s, cy + 4 * s);
-            hull.lineTo(cx + 15 * s, cy + 16 * s);
-            hull.lineTo(cx - 15 * s, cy + 16 * s);
-            hull.closePath();
-            g2.setColor(new Color(146, 64, 14));
-            g2.fill(hull);
-            g2.setColor(new Color(69, 26, 3));
-            g2.setStroke(new BasicStroke(1.5f));
-            g2.draw(hull);
-
-            // Garis air biru di bawah lambung
-            g2.setColor(new Color(2, 132, 199));
-            g2.setStroke(new BasicStroke(2.5f));
-            g2.drawLine(cx - (int) Math.round(20 * s), cy + (int) Math.round(19 * s),
-                    cx + (int) Math.round(20 * s), cy + (int) Math.round(19 * s));
-        }
-
-        private void drawBomb(Graphics2D g2, int w, int h) {
-            int cx = w / 2;
-            int cy = h / 2 + 2;
-            int r = Math.max(7, Math.min(w, h) / 4 - 2);
-
-            // Sumbu kecil
-            g2.setColor(new Color(217, 119, 6));
-            g2.setStroke(new BasicStroke(2f));
-            g2.drawArc(cx - 1, cy - r - 7, 7, 7, 45, 160);
-
-            // Percikan api kecil di ujung sumbu
-            g2.setColor(new Color(239, 68, 68));
-            g2.fillOval(cx + 4, cy - r - 8, 5, 5);
-            g2.setColor(new Color(250, 204, 21));
-            g2.fillOval(cx + 5, cy - r - 7, 3, 3);
-
-            // Tutup sumbu logam kecil
-            g2.setColor(new Color(100, 116, 139));
-            g2.fillRect(cx - 3, cy - r - 2, 6, 3);
-
-            // Badan bom bulat lebih kecil
-            g2.setColor(new Color(15, 23, 42));
-            g2.fillOval(cx - r, cy - r, r * 2, r * 2);
-
-            // Kilap halus pada badan bom
-            g2.setColor(new Color(148, 163, 184, 150));
-            g2.fillOval(cx - r + 3, cy - r + 3, 3, 3);
-        }
-
-        private void drawTreasureChest(Graphics2D g2, int w, int h) {
-            int cx = w / 2;
-            int cy = h / 2 + 2;
-            double s = Math.min(w, h) / 48.0; // Skala proporsional dengan ukuran petak
-
-            int chestW = (int) Math.round(36 * s);
-            int x = cx - chestW / 2;
-
-            // Kilau emas di atas peti
-            int sparkle1 = Math.max(5, (int) Math.round(7 * s));
-            int sparkle2 = Math.max(4, (int) Math.round(6 * s));
-            g2.setColor(new Color(250, 204, 21));
-            g2.fillOval(cx - (int) Math.round(14 * s), cy - (int) Math.round(22 * s), sparkle1, sparkle1);
-            g2.fillOval(cx + (int) Math.round(8 * s), cy - (int) Math.round(20 * s), sparkle2, sparkle2);
-
-            // Bagian bawah peti (kayu cokelat)
-            int bodyTop = cy - (int) Math.round(2 * s);
-            int bodyH = (int) Math.round(15 * s);
-            g2.setColor(new Color(146, 64, 14));
-            g2.fillRoundRect(x, bodyTop, chestW, bodyH, 5, 5);
-
-            // Tutup peti melengkung
-            int lidTop = cy - (int) Math.round(14 * s);
-            int lidH = (int) Math.round(13 * s);
-            g2.setColor(new Color(180, 83, 9));
-            g2.fillRoundRect(x, lidTop, chestW, lidH, 10, 10);
-
-            // Lis & kunci emas di tengah
-            int strapW = Math.max(3, (int) Math.round(4 * s));
-            g2.setColor(new Color(234, 179, 8));
-            g2.fillRect(x + (int) Math.round(4 * s), lidTop + 2, strapW, lidH + bodyH - 4);
-            g2.fillRect(x + chestW - (int) Math.round(4 * s) - strapW, lidTop + 2, strapW, lidH + bodyH - 4);
-            g2.fillRect(x, cy - (int) Math.round(2 * s), chestW, Math.max(2, (int) Math.round(3 * s)));
-
-            // Gembok / pengait tengah
-            int lockW = Math.max(6, (int) Math.round(8 * s));
-            int lockH = Math.max(8, (int) Math.round(10 * s));
-            g2.setColor(new Color(250, 204, 21));
-            g2.fillRoundRect(cx - lockW / 2, cy - (int) Math.round(5 * s), lockW, lockH, 3, 3);
-            g2.setColor(new Color(120, 53, 15));
-            g2.fillOval(cx - 1, cy - (int) Math.round(2 * s), 3, 4);
-
-            // Garis tepi peti
-            g2.setColor(new Color(69, 26, 3));
-            g2.setStroke(new BasicStroke(2f));
-            g2.drawRoundRect(x, bodyTop, chestW, bodyH, 5, 5);
-            g2.drawRoundRect(x, lidTop, chestW, lidH, 10, 10);
-        }
-
-        private void drawExplosion(Graphics2D g2, int w, int h) {
-            int cx = w / 2;
-            int cy = h / 2;
-            int rOuter = Math.min(w, h) / 2 - 4;
-
-            // Gelombang ledakan luar (merah-oranye)
-            g2.setColor(new Color(239, 68, 68, 210));
-            g2.fillOval(cx - rOuter, cy - rOuter, rOuter * 2, rOuter * 2);
-
-            // Lapisan api tengah (oranye terang)
-            int rMid = (int) Math.round(rOuter * 0.72);
-            g2.setColor(new Color(249, 115, 22));
-            g2.fillOval(cx - rMid, cy - rMid, rMid * 2, rMid * 2);
-
-            // Inti ledakan (kuning terang)
-            int rInner = (int) Math.round(rOuter * 0.42);
-            g2.setColor(new Color(250, 204, 21));
-            g2.fillOval(cx - rInner, cy - rInner, rInner * 2, rInner * 2);
-
-            // Percikan sinar ledakan
-            g2.setColor(new Color(127, 29, 29));
-            g2.setStroke(new BasicStroke(2f));
-            for (int i = 0; i < 8; i++) {
-                double angle = i * Math.PI / 4.0;
-                int x1 = cx + (int) Math.round(Math.cos(angle) * (rMid - 2));
-                int y1 = cy + (int) Math.round(Math.sin(angle) * (rMid - 2));
-                int x2 = cx + (int) Math.round(Math.cos(angle) * (rOuter + 2));
-                int y2 = cy + (int) Math.round(Math.sin(angle) * (rOuter + 2));
-                g2.drawLine(x1, y1, x2, y2);
-            }
-        }
-
-        private void drawPortMarker(Graphics2D g2, int w, int h) {
-            g2.setColor(new Color(37, 99, 235));
-            g2.setFont(new Font("SansSerif", Font.BOLD, 12));
-            FontMetrics fm = g2.getFontMetrics();
-            String label = "START";
-            g2.drawString(label, (w - fm.stringWidth(label)) / 2, (h + fm.getAscent()) / 2 - 2);
-        }
-
-        private void drawHintBeacon(Graphics2D g2, int w, int h) {
-            int cx = w / 2;
-            int cy = h / 2;
-            g2.setColor(new Color(234, 88, 12));
-            g2.setStroke(new BasicStroke(2.5f));
-            g2.drawOval(cx - 11, cy - 11, 22, 22);
-            g2.fillOval(cx - 4, cy - 4, 8, 8);
         }
     }
 
+    /** Titik masuk lama tetap jalan: membuka menu awal. */
     public static void main(String[] args) {
-        SwingUtilities.invokeLater(() -> {
-            JFrame frame = new JFrame("Maze Escape | ES234317");
-            frame.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
-            // [DYNAMIC] wall bergeser tiap 4 langkah, exit pindah tiap 3 pergeseran
-            frame.add(new MazeApp(new GameState(DEMO, new BfsFinder()).enableDynamic(4, 3)));
-            frame.pack();
-            frame.setLocationRelativeTo(null);
-            frame.setVisible(true);
-        });
+        MazeGame.main(args);
     }
 }
